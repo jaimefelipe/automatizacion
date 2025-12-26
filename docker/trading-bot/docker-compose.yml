@@ -1,0 +1,25 @@
+version: "3.9"
+
+services:
+  trade-executor:
+    container_name: trade-executor
+    build:
+      context: ./trade-executor
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 8080
+      DB_PATH: /data/trading.db
+    volumes:
+      - trade_data:/data
+    networks:
+      - n8n_network
+    restart: unless-stopped
+
+volumes:
+  trade_data:
+
+networks:
+  n8n_network:
+    external: true

@@ -1,0 +1,247 @@
+{
+  "name": "Trading Paper Bot",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "cronExpression": "*/5 * * * *"
+      },
+      "name": "Cron",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        200,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/klines",
+        "method": "GET",
+        "responseFormat": "json",
+        "queryParametersUi": {
+          "parameter": [
+            {
+              "name": "symbol",
+              "value": "={{$env.SYMBOL || 'BTCUSDT'}}"
+            },
+            {
+              "name": "interval",
+              "value": "={{$env.TIMEFRAME || '5m'}}"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            }
+          ]
+        }
+      },
+      "name": "Binance Klines",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const klines = items[0].json;\nif (!Array.isArray(klines) || klines.length < 60) {\n  throw new Error('Not enough klines');\n}\n\nconst symbol = $env.SYMBOL || 'BTCUSDT';\nconst timeframe = $env.TIMEFRAME || '5m';\nconst atrMax = $env.ATR_MAX ? Number($env.ATR_MAX) : undefined;\n\nconst closes = klines.map(k => Number(k[4]));\nconst highs = klines.map(k => Number(k[2]));\nconst lows = klines.map(k => Number(k[3]));\nconst closeTime = Number(klines[klines.length - 1][6]);\n\nfunction emaSeries(period, values) {\n  const k = 2 / (period + 1);\n  const result = [];\n  let ema = values[0];\n  for (let i = 0; i < values.length; i++) {\n    if (i === 0) {\n      ema = values[0];\n    } else {\n      ema = values[i] * k + ema * (1 - k);\n    }\n    result.push(ema);\n  }\n  return result;\n}\n\nfunction rsi(period, values) {\n  let gains = 0;\n  let losses = 0;\n  for (let i = 1; i <= period; i++) {\n    const delta = values[i] - values[i - 1];\n    if (delta >= 0) {\n      gains += delta;\n    } else {\n      losses -= delta;\n    }\n  }\n  let avgGain = gains / period;\n  let avgLoss = losses / period;\n\n  for (let i = period + 1; i < values.length; i++) {\n    const delta = values[i] - values[i - 1];\n    const gain = delta > 0 ? delta : 0;\n    const loss = delta < 0 ? -delta : 0;\n    avgGain = (avgGain * (period - 1) + gain) / period;\n    avgLoss = (avgLoss * (period - 1) + loss) / period;\n  }\n\n  if (avgLoss === 0) {\n    return 100;\n  }\n\n  const rs = avgGain / avgLoss;\n  return 100 - 100 / (1 + rs);\n}\n\nfunction atr(period, highsArr, lowsArr, closesArr) {\n  const trs = [];\n  for (let i = 1; i < highsArr.length; i++) {\n    const high = highsArr[i];\n    const low = lowsArr[i];\n    const prevClose = closesArr[i - 1];\n    const tr = Math.max(high - low, Math.abs(high - prevClose), Math.abs(low - prevClose));\n    trs.push(tr);\n  }\n\n  let atrValue = trs.slice(0, period).reduce((a, b) => a + b, 0) / period;\n  for (let i = period; i < trs.length; i++) {\n    atrValue = (atrValue * (period - 1) + trs[i]) / period;\n  }\n  return atrValue;\n}\n\nconst ema20Series = emaSeries(20, closes);\nconst ema50Series = emaSeries(50, closes);\nconst ema20 = ema20Series[ema20Series.length - 1];\nconst ema50 = ema50Series[ema50Series.length - 1];\nconst ema20Prev = ema20Series[ema20Series.length - 2];\nconst ema50Prev = ema50Series[ema50Series.length - 2];\nconst rsi14 = rsi(14, closes);\nconst atr14 = atr(14, highs, lows, closes);\n\nlet signal = 'CHECK';\nconst entry = ema20Prev <= ema50Prev && ema20 > ema50 && rsi14 > 50;\nconst exit = ema20Prev >= ema50Prev && ema20 < ema50;\nif (entry) {\n  signal = 'ENTRY_LONG';\n} else if (exit) {\n  signal = 'EXIT_LONG';\n}\n\nif (atrMax !== undefined && Number.isFinite(atrMax) && atr14 > atrMax) {\n  signal = 'CHECK';\n}\n\nconst lastPrice = closes[closes.length - 1];\nconst signalId = `${symbol}-${timeframe}-${closeTime}-${signal}`;\nconst explainPrompt = `Signal ${signal} for ${symbol} ${timeframe}. EMA20=${ema20.toFixed(2)}, EMA50=${ema50.toFixed(2)}, RSI14=${rsi14.toFixed(2)}, ATR14=${atr14.toFixed(2)}, close=${lastPrice}`;\n\nreturn [{\n  json: {\n    signalId,\n    symbol,\n    timeframe,\n    signal,\n    price: Number(lastPrice),\n    atr: Number(atr14),\n    indicators: {\n      ema20: Number(ema20.toFixed(6)),\n      ema50: Number(ema50.toFixed(6)),\n      rsi: Number(rsi14.toFixed(6))\n    },\n    explainPrompt\n  }\n}];"
+      },
+      "name": "Compute Indicators",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        660,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.signal}}",
+              "operation": "notEqual",
+              "value2": "CHECK"
+            }
+          ]
+        }
+      },
+      "name": "Signal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.MCP_URL || 'http://mcp-server:3333/brain'}}",
+        "method": "POST",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "headerParametersJson": "={{ { 'x-tool-shared-secret': $env.TOOL_SHARED_SECRET } }}",
+        "bodyParametersJson": "={{ { prompt: $json.explainPrompt, data: { signalId: $json.signalId, symbol: $json.symbol, timeframe: $json.timeframe, signal: $json.signal, price: $json.price, indicators: $json.indicators, atr: $json.atr } } }}"
+      },
+      "name": "MCP Explain",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const crypto = require('crypto');\nconst ts = Date.now();\nconst body = {\n  signalId: $json.signalId,\n  symbol: $json.symbol,\n  signal: $json.signal,\n  price: $json.price,\n  atr: $json.atr,\n  timeframe: $json.timeframe,\n  indicators: $json.indicators,\n  timestamp: ts\n};\nconst bodyString = JSON.stringify(body);\nconst signature = crypto.createHmac('sha256', $env.SHARED_SECRET).update(`${ts}.${bodyString}`).digest('hex');\n\nreturn [{\n  json: {\n    body,\n    bodyString,\n    timestamp: String(ts),\n    signature\n  }\n}];"
+      },
+      "name": "Sign Signal",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        880,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.TRADE_EXECUTOR_URL || 'http://trade-executor:8080'}}/signal",
+        "method": "POST",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "headerParametersJson": "={{ { 'x-timestamp': $json.timestamp, 'x-signature': $json.signature } }}",
+        "bodyParametersJson": "={{ $json.body }}"
+      },
+      "name": "Send Signal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1100,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$env.NOTIFY_WEBHOOK_URL}}",
+              "operation": "notEmpty"
+            }
+          ]
+        }
+      },
+      "name": "Notify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.NOTIFY_WEBHOOK_URL}}",
+        "method": "POST",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { signalId: $node['Compute Indicators'].json.signalId, signal: $node['Compute Indicators'].json.signal, price: $node['Compute Indicators'].json.price, indicators: $node['Compute Indicators'].json.indicators, atr: $node['Compute Indicators'].json.atr } }}"
+      },
+      "name": "Notify Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1520,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Cron": {
+      "main": [
+        [
+          {
+            "node": "Binance Klines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Binance Klines": {
+      "main": [
+        [
+          {
+            "node": "Compute Indicators",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Indicators": {
+      "main": [
+        [
+          {
+            "node": "Signal?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Sign Signal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signal?": {
+      "main": [
+        [
+          {
+            "node": "MCP Explain",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Sign Signal": {
+      "main": [
+        [
+          {
+            "node": "Send Signal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Signal": {
+      "main": [
+        [
+          {
+            "node": "Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify?": {
+      "main": [
+        [
+          {
+            "node": "Notify Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  }
+}

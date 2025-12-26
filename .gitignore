@@ -1,0 +1,22 @@
+# Env / secrets
+.env
+.env.*.local
+
+# Node
+node_modules/
+dist/
+build/
+
+# Logs
+*.log
+
+# State / DB
+*.db
+*.sqlite
+*.sqlite3
+data/
+state/
+
+# OS
+.DS_Store
+Thumbs.db
